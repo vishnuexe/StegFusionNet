@@ -1,0 +1,499 @@
+# Steganalysis Detection Configuration File
+# All hyperparameters and settings for the model
+
+# Dataset Configuration
+# Change 'active' to switch datasets:
+#   custom   – your fixed-region embedding dataset (9000 cover + 9000 stego)
+#   suniward – BossBase + S-UNIWARD 0.4 bpp        (9000 cover + 9000 stego)
+datasets:
+  custom:       "/data/Datasets/Bossbase/boss_256_custom012/data"
+  suniward_0.4: "/data/Datasets/Bossbase/boss_256_0.4_suniward/data"
+  suniward_0.1: "/data/Datasets/Bossbase/boss_256_0.1_suniward/data"
+
+dataset:
+  active: "suniward_0.4"   # <-- switch here
+  path: "/data/Datasets/Bossbase/boss_256_0.4_suniward/data"   # auto-set by active (or override manually)
+  image_size: 256
+  grayscale: true  # Set to true for grayscale images
+  normalize: true
+  mean: [0.5, 0.5, 0.5]
+  std: [0.5, 0.5, 0.5]
+  train_percentage: 100  # Value between 1 and 100. Use only this percentage of dataset for training
+
+# Patch Extraction Configuration
+patch:
+  size: 32
+  stride: 32
+  max_patches: 64
+  random_sampling: false  # If true, randomly sample max_patches from available patches
+  padding: 'valid'  # 'valid' or 'same'
+
+# Handcrafted Feature Configuration
+features:
+  use_fft: true                # Frequency spectrum via 2D FFT
+  use_ycbcr: true             # YCbCr color space (if RGB image)
+  use_hsv: true               # HSV color space (if RGB image)
+  use_rich_filters: true      # Gradient X, Y, Min, Max, Diff filters
+  use_laplacian: true         # Laplacian edge detection
+  use_noise_residual: true    # Median residual map
+  use_haar_wavelet: true      # Haar wavelet feature(s)
+
+  # Haar wavelet configuration
+  # return_all: if true, extract and visualize all 4 subbands (LL, LH, HL, HH)
+  #             if false (default), only extract HH (diagonal detail) for backward compatibility
+  haar:
+    return_all: true          # Set to false for HH only (backward compatible)
+
+  # Low-pass filter configuration
+  # kernel_size: Gaussian kernel size (must be odd)
+  # sigma: Gaussian standard deviation (0 lets OpenCV choose automatically)
+  low_pass:
+    enabled: true             # Set to false to disable this feature entirely
+    kernel_size: 5            # Gaussian kernel size (must be an odd integer, e.g. 3, 5, 7)
+    sigma: 0                  # Gaussian standard deviation; 0 = auto-computed by OpenCV
+
+  # Feature aggregation: per patch [mean, std, min, max, median]
+  aggregation: ['mean', 'std']  # Used only when spatial_pooling = 0
+
+  # Spatial pooling: if > 0, replace scalar stats with P×P adaptive avg pool.
+  # Each feature map → P*P values instead of len(aggregation) scalars.
+  # 0 = disabled (use scalar stats above)
+  # 4 = 4×4 grid = 16 values per feature map (preserves coarse spatial layout)
+  spatial_pooling: 4
+
+  # SRM (Spatial Rich Model) high-pass filter bank — 5 fixed filters:
+  #   KB (3×3 square 2nd-order), H3/V3 (3rd-order horiz/vert), D2/A2 (diagonal 2nd-order)
+  # Each response is truncated to [-4, 4] before pooling.
+  # Adds 5 extra feature maps → 16 total maps for grayscale when enabled.
+  # Increases feature_dim by 5 × pool_size² (e.g. +80 for pool4, +320 for pool8).
+  # Must retrain from scratch when changing this flag.
+  use_srm: false
+
+  # Total features per patch:
+  # grayscale=true, use_srm=false: 11 feature maps × (4×4) = 176
+  # grayscale=true, use_srm=true:  16 feature maps × (4×4) = 256
+  feature_dimension: 176  # Auto-computed from above config
+
+# Attention Model Configuration
+attention:
+  embedding_dim: 256
+  num_heads: 4
+  num_layers: 1
+  dropout: 0.3
+  use_batch_norm: true
+
+  feature_mixer:
+    enabled: true
+    num_mixed: 16
+
+  # Architecture: patches × features → multi-head self-attention
+  # Query, Key, Value projections: in_dim → embedding_dim
+
+# FFN (Feed Forward Network) Configuration
+ffn:
+  hidden_dims: [512, 256]  # Hidden layer dimensions
+  dropout: 0.1
+  leaky_relu_negative_slope: 0.2
+  output_dim: 2  # Binary classification: [real, fake]
+
+# Training Configuration
+training:
+  batch_size: 256
+  epochs: 50
+  learning_rate: 0.0001
+  weight_decay: 1e-5
+  optimizer: 'AdamW'  # or 'Adam', 'SGD'
+
+  # Learning rate schedule
+  scheduler: 'ReduceLROnPlateau'  # or 'StepLR', 'CosineAnnealingLR', 'None'
+  scheduler_params:
+    patience: 2
+    factor: 0.5
+    min_lr: 1e-7
+
+  # Gradient clipping
+  grad_clip_norm: 1.0
+
+  # Loss function
+  loss: 'CrossEntropy'  # or 'BCEWithLogits'
+
+  # Regularization
+  use_class_weights: false
+
+# Data Split Configuration
+data_split:
+  train_ratio: 0.7
+  val_ratio: 0.15
+  test_ratio: 0.15
+
+# Device Configuration
+device:
+  gpu: true
+  gpu_id: 0
+  num_workers: 4  # For DataLoader
+  pin_memory: true
+
+# Seed for reproducibility
+seed: 42
+
+# Visualization Configuration
+visualization:
+  feature_cmap: viridis   # Colormap for feature maps (e.g. jet, viridis, hot, gray)
+                      # Input images are always displayed in grayscale regardless of this setting.
+
+# Bit-Plane Modification (optional preprocessing before feature extraction)
+# Operates on the input image before any features are computed.
+#
+# mode: keep_only  → zero every bitplane NOT listed in target_bitplanes
+# mode: set_value  → set every bitplane listed in target_bitplanes to 'value'
+#
+# Example — keep only the two LSBs (bitplanes 0 and 1):
+#   enabled: true
+#   mode: keep_only
+#   target_bitplanes: [0,1]
+#
+# Example — zero out the two MSBs (bitplanes 6 and 7):
+#   enabled: true
+#   mode: set_value
+#   target_bitplanes: [6,7]
+#   value: 0
+bitplane_modification:
+  enabled: false
+  mode: set_value           # keep_only | set_value
+  target_bitplanes: [7]   # which bit-planes to keep (keep_only) or modify (set_value)
+  value: 0                  # bit value to write (0 or 1) – only used with set_value
+
+# Logging and Checkpointing
+logging:
+  log_dir: 'logs/'
+  model_save_dir: 'checkpoints/suniward_0.4/'
+  save_frequency: 5  # Save checkpoint every N epochs
+  verbose: true
+
+# Weights & Biases Integration
+wandb:
+  enable: false
+  project: "steg-detection_pool4x4"
+  entity: null        # wandb username or team name (null = default)
+  run_name: null     # null = auto-generated by wandb
+  mode: "online"      # online | offline | disabled
+  log_model: true     # upload best model checkpoint as artifact
+
+# Sequential Feature Pipelines
+# Each pipeline is a named chain of feature-transformation steps.
+# The output of each step feeds into the next step as input.
+# Steps are looked up in PIPELINE_REGISTRY (features/sequential/pipeline_registry.py).
+# Available steps: low_pass, haar, noise_residual, fft, laplacian, grad_x, grad_y
+#
+# Step format options:
+#   String  (backward-compatible): steps: [low_pass, haar]
+#   Dict    (per-step params):
+#     steps:
+#       - name: low_pass
+#         kernel_size: 9   # overrides global features.low_pass.kernel_size
+#         sigma: 2         # overrides global features.low_pass.sigma
+#       - name: haar
+#
+# Per-step kernel_size/sigma only apply to low_pass steps.
+# Omitting them falls back to features.low_pass.kernel_size / sigma.
+#
+# Operation steps allow arithmetic between previously-saved feature outputs:
+#
+#   - operation: subtract   # or 'add'
+#     input_a: haar         # key stored via save_as on an earlier step
+#     input_b: lp           # key stored via save_as on an earlier step
+#     save_as: residual     # optional name for the result (auto-generated if omitted)
+#
+# Each transform step may carry an optional save_as to make its output
+# referenceable by later operation steps:
+#   - name: low_pass
+#     kernel_size: 5
+#     sigma: 1
+#     save_as: lp
+#
+# Shapes are matched automatically: if input_a and input_b differ in size,
+# input_b is resized to match input_a before the operation is applied.
+# The operation result is normalized to [0, 1] before becoming the next
+# step's input.
+#
+# Parallel branches using the input: key
+# Any transform step can specify input: <key> to branch from a named output
+# instead of consuming the previous step's output.  The special key "image"
+# always refers to the original greyscale input and is pre-populated
+# automatically.  When input: is omitted the step reads from the previous
+# step's output as usual (backward-compatible).
+#
+# Example – haar and low_pass both branch from the original image:
+#   - name: low_pass
+#     input: image      # ← read original greyscale, not previous step
+#     kernel_size: 5
+#     sigma: 1
+#     save_as: lp
+#   - name: haar
+#     input: image      # ← also read from original greyscale
+#     save_as: haar1
+#   - operation: subtract
+#     input_a: haar1
+#     input_b: lp
+#     save_as: residual
+sequential_features:
+  enabled: true
+  pipelines:
+    # lowpass_haar1:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 5
+    #       sigma: 1
+    #     - name: haar
+    #     - name: haar
+    # lowpass_haar2:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 7
+    #       sigma: 1
+    #     - name: haar
+    #     - name: haar
+    # lowpass_haar4:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 9
+    #       sigma: 1
+    #     - name: haar
+    #     - name: haar
+    # lowpass_haar5:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 5
+    #       sigma: 2
+    #     - name: haar
+    #     - name: haar
+    # lowpass_haar6:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 7
+    #       sigma: 2
+    #     - name: haar
+    #     - name: haar
+    # lowpass_haar7:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 9
+    #       sigma: 2
+    #     - name: haar
+    #     - name: haar
+    # lowpass_haar8:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 5
+    #       sigma: 3
+    #     - name: haar
+    #     - name: haar
+    # lowpass_haar9:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 7
+    #       sigma: 3
+    #     - name: haar
+    #     - name: haar
+    # lowpass_haar10:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 9
+    #       sigma: 3
+    #     - name: haar
+    #     - name: haar
+    
+    # haar_haar:
+    #   steps:
+    #     - name: haar
+    #     - name: haar
+    #     - name: haar
+    #     - name: haar
+
+    # ── All 4 Haar subbands from original image ───────────────────────────────
+    # Each subband branches from the original image independently
+    # haar_all_subbands:
+    #   steps:
+    #     - name: haar_ll
+    #       input: image
+    #       save_as: haar_ll
+    #     - name: haar_lh
+    #       input: image
+    #       save_as: haar_lh
+    #     - name: haar_hl
+    #       input: image
+    #       save_as: haar_hl
+    #     - name: haar_hh
+    #       input: image
+    #       save_as: haar_hh
+
+    # ── All 4 Haar subbands with low-pass preprocessing ───────────────────────
+    lowpass_haar_all_subbands:
+      steps:
+        - name: low_pass
+          input: image
+          kernel_size: 5
+          sigma: 1
+          save_as: lp
+        - name: haar_ll
+          input: lp
+          save_as: lp_haar_ll
+        - name: haar_lh
+          input: lp
+          save_as: lp_haar_lh
+        - name: haar_hl
+          input: lp
+          save_as: lp_haar_hl
+        - name: haar_hh
+          input: lp
+          save_as: lp_haar_hh
+
+    # ── Multi-output haar_all step (returns all 4 subbands at once) ───────────
+    # haar_all_single_step:
+    #   steps:
+    #     - name: haar_all
+    #       input: image
+
+    # ── Pipelines with arithmetic operations ─────────────────────────────────
+    # low_pass → haar  →  residual = haar - low_pass
+    # lowpass_haar_residual:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 9
+    #       sigma: 3
+    #       save_as: lp
+    #     - name: haar
+    #       save_as: haar
+    #     - operation: subtract
+    #       input_a: haar
+    #       input_b: lp
+    #       save_as: haar-lp
+
+    # haar_lowpass_residual:
+    #   steps:
+    #     - name: haar
+    #       save_as: haar
+    #     - name: low_pass
+    #       kernel_size: 9
+    #       sigma: 3
+    #       save_as: lp
+    #     - operation: subtract
+    #       input_a: haar
+    #       input_b: lp
+    #       save_as: haar-lp
+
+
+    # ── Pipelines with parallel branches (input: key) ─────────────────────────
+    # Both low_pass and haar branch independently from the original greyscale
+    # image, then their outputs are subtracted to form the residual.
+    parallel_haar_lp_lp_residual:
+      steps:
+        - name: low_pass
+          input: image        # branch from original greyscale
+          kernel_size: 5
+          sigma: 1
+          save_as: lp
+        - name: haar_hh
+          input: image        # also branch from original greyscale
+          save_as: haar_hh1
+        - operation: subtract
+          input_a: haar_hh1
+          input_b: lp
+          save_as: haar_hh1_minus_lp
+        - name: haar_ll
+          input: image        # also branch from original greyscale
+          save_as: haar_ll_1
+        - operation: subtract
+          input_a: haar_hh1_minus_lp
+          input_b: haar_ll_1
+          save_as: lp_minus_haar_hh1_minus_ll
+        - name: haar_lh
+          input: image        # also branch from original greyscale
+          save_as: haar_lh_1
+        - operation: subtract
+          input_a: haar_hh1_minus_lp
+          input_b: haar_lh_1
+          save_as: lp_minus_haar_hh1_minus_lh
+        - name: haar_hl
+          input: image        # also branch from original greyscale
+          save_as: haar_hl_1
+        - operation: subtract
+          input_a: haar_hh1_minus_lp
+          input_b: haar_hl_1
+          save_as: lp_minus_haar_hh1_minus_hl
+        - name: haar_hh
+          input: image        # also branch from original greyscale
+          save_as: haar_hh_1
+        - operation: subtract
+          input_a: haar_hh1_minus_lp
+          input_b: haar_hh_1
+          save_as: lp_minus_haar_hh1_minus_hh
+
+    # Two haar levels from the original image, then diff
+    # parallel_haar_diff:
+    #   steps:
+    #     - name: haar
+    #       input: image
+    #       save_as: haar1
+    #     - name: haar
+    #       input: haar1        # second haar cascades from first
+    #       save_as: haar2
+    #     - name: low_pass
+    #       input: image        # low_pass branches from original
+    #       kernel_size: 7
+    #       sigma: 1
+    #       save_as: lp7
+    #     - operation: subtract
+    #       input_a: haar2
+    #       input_b: lp7
+    #       save_as: haar2_minus_lp7
+    #     - operation: subtract
+    #       input_a: haar2_minus_lp7
+    #       input_b: lp7
+    #       save_as: haar2_minus_lp7_minus_haar_ll
+
+    # parallel_haar_noise_residual:
+    #   steps:
+    #     - name: noise_residual
+    #       input: image        # branch from original greyscale
+    #       save_as: nr
+    #     - name: haar
+    #       input: image        # also branch from original greyscale
+    #       save_as: haar1
+    #     - operation: subtract
+    #       input_a: haar1
+    #       input_b: nr
+    #       save_as: haar1_minus_nr
+
+    # lowpass_noise:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 9
+    #       sigma: 2
+    #     - name: noise_residual
+    # haar_noise:
+    #   steps: [haar, noise_residual]
+    # lowpass_haar_noise:
+    #   steps:
+    #     - name: low_pass
+    #       kernel_size: 7
+    #       sigma: 1
+    #     - name: haar
+    #     - name: noise_residual
+    # haar_lowpass:
+    #   steps:
+    #     - name: haar
+    #     - name: low_pass
+    #       kernel_size: 11
+    #       sigma: 3
+
+# Interpretability and Visualization
+interpretability:
+  save_attention_maps: true
+  attention_maps_dir: 'attention_maps/'
+  save_patch_importance: true
+  patch_importance_file: 'patch_importance.csv'
+  save_predictions: true
+  predictions_file: 'predictions.csv'
+
+# python train.py --config config.yaml
